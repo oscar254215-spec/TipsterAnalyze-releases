@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Respaldo de ESPN para TipsterAnalyze (≥ 1.9.75).
 
-Copia los scoreboards que pide la app (29 ligas, de ayer a +3 días en
+Copia los scoreboards que pide la app (35 ligas desde la 1.9.86, de ayer a +3 días en
 hora de CDMX) a <salida>/v1/{sport}/{liga}/{YYYYMMDD}.json.gz. El gzip
 lleva en su cabecera (MTIME) la hora de la descarga: la app la usa para
 decir qué tan viejo es el dato. Si ESPN falla para una liga/día, se
@@ -20,7 +20,8 @@ LEAGUES = [
         "den.1", "sco.1", "gre.1", "sui.1", "tur.1", "ksa.1", "bel.1", "bra.1",
         "eng.2", "mex.1", "mex.2", "mex.w.1", "uefa.champions", "uefa.europa",
         "uefa.nations", "caf.nations", "esp.copa_del_rey", "ger.dfb_pokal",
-        "ita.coppa_italia"]
+        "ita.coppa_italia",
+        "esp.2", "ita.2", "ger.2", "fra.2", "arg.1", "aus.1"]
 ] + [("basketball", "nba"), ("football", "nfl")]
 
 HOSTS = ["site.api.espn.com", "site.web.api.espn.com"]
