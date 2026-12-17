@@ -11,7 +11,7 @@ fallo). Archivos de fechas fuera de la ventana se borran.
 Uso: python3 tools/espejo_espn.py <carpeta_salida>
 Solo biblioteca estándar.
 """
-import gzip, os, sys, time, urllib.request, concurrent.futures
+import gzip, json, os, sys, time, urllib.request, concurrent.futures
 from datetime import datetime, timedelta, timezone
 
 LEAGUES = [
@@ -45,6 +45,90 @@ def fetch(sport, code, day):
     raise RuntimeError(last)
 
 
+def amer(v):
+    """"+135" / "-320" / "EVEN" / 135 → int americano, o None."""
+    if v is None:
+        return None
+    if isinstance(v, (int, float)):
+        v = int(v)
+        return v if abs(v) >= 100 else None
+    t = str(v).strip().upper()
+    if t in ("EVEN", "EV", "PK"):
+        return 100
+    try:
+        n = int(float(t.replace("+", "")))
+    except ValueError:
+        return None
+    return n if abs(n) >= 100 else None
+
+
+def side(o, mkt, s):
+    x = ((o.get(mkt) or {}).get(s) or {})
+    return amer((x.get("close") or {}).get("odds")) or amer((x.get("open") or {}).get("odds"))
+
+
+def odds_of(ev):
+    """Momios (DraftKings vía ESPN) del evento: ML local/empate/visita y total."""
+    comp = (ev.get("competitions") or [{}])[0]
+    arr = comp.get("odds") or []
+    if not arr:
+        return None
+    o = arr[0] or {}
+    h = side(o, "moneyline", "home") or amer((o.get("homeTeamOdds") or {}).get("moneyLine"))
+    a = side(o, "moneyline", "away") or amer((o.get("awayTeamOdds") or {}).get("moneyLine"))
+    d = side(o, "moneyline", "draw") or amer((o.get("drawOdds") or {}).get("moneyLine"))
+    ov = side(o, "total", "over")
+    un = side(o, "total", "under")
+    line = o.get("overUnder")
+    try:
+        line = float(line) if line is not None else None
+    except (TypeError, ValueError):
+        line = None
+    if h is None and a is None and ov is None:
+        return None
+    return {"h": h, "d": d, "a": a, "l": line, "o": ov, "u": un}
+
+
+def update_closings(out, bodies, now):
+    """Momio de CIERRE: el último visto ANTES del inicio (estado pre).
+    Se actualiza en cada corrida mientras el partido no empieza; al
+    empezar, ESPN deja de mandar momios y el último guardado queda como
+    cierre. Se guardan 45 días (Centro de Rendimiento, CLV)."""
+    path = os.path.join(out, "v1", "cierres.json.gz")
+    try:
+        closes = json.loads(gzip.decompress(open(path, "rb").read()))
+    except Exception:  # noqa: BLE001
+        closes = {}
+    n = 0
+    for body in bodies:
+        try:
+            j = json.loads(body)
+        except Exception:  # noqa: BLE001
+            continue
+        for ev in j.get("events") or []:
+            st = (((ev.get("status") or {}).get("type") or {}).get("state"))
+            if st != "pre":
+                continue
+            od = odds_of(ev)
+            if not od:
+                continue
+            od["t"] = ev.get("date", "")
+            od["at"] = now
+            closes[str(ev.get("id"))] = od
+            n += 1
+    limit = datetime.now(timezone.utc) - timedelta(days=45)
+    def keep(v):
+        try:
+            return datetime.fromisoformat(v.get("t", "").replace("Z", "+00:00")) >= limit
+        except Exception:  # noqa: BLE001
+            return True
+    closes = {k: v for k, v in closes.items() if keep(v)}
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as fh:
+        fh.write(gzip.compress(json.dumps(closes, separators=(",", ":")).encode(), compresslevel=9, mtime=now))
+    print(f"Cierres: {n} momios previos al inicio actualizados, {len(closes)} guardados")
+
+
 def main():
     out = sys.argv[1]
     today = datetime.now(CDMX).date()
@@ -52,6 +136,7 @@ def main():
     jobs = [(s, c, d) for (s, c) in LEAGUES for d in days]
     now = int(time.time())
     ok = fail = 0
+    bodies = []
 
     def run(job):
         s, c, d = job
@@ -70,13 +155,16 @@ def main():
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "wb") as fh:
                 fh.write(gzip.compress(body, compresslevel=9, mtime=now))
+            bodies.append(body)
             ok += 1
+
+    update_closings(out, bodies, now)
 
     # Limpieza: fechas fuera de la ventana.
     keep = set(days)
     for root, _, files in os.walk(os.path.join(out, "v1")):
         for name in files:
-            if name.endswith(".json.gz") and name[:8] not in keep:
+            if name.endswith(".json.gz") and name[:8].isdigit() and name[:8] not in keep:
                 os.remove(os.path.join(root, name))
     print(f"Espejo: {ok} copiados, {fail} fallidos ({len(jobs)} en total)")
     # Falla el job solo si ESPN no respondió NADA (los datos previos se conservan).
