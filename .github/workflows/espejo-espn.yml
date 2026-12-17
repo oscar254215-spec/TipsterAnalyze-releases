@@ -1,0 +1,45 @@
+# Respaldo de ESPN cada 10 minutos (rama `espejo`, sin historial).
+# La app (≥ 1.9.75) lo usa cuando ESPN no le responde.
+name: Espejo ESPN
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: espejo
+  cancel-in-progress: false
+
+jobs:
+  espejo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Datos anteriores (se conservan si ESPN falla)
+        run: |
+          mkdir -p salida
+          if git ls-remote --exit-code origin espejo > /dev/null; then
+            git fetch --depth 1 origin espejo
+            git --work-tree=salida checkout FETCH_HEAD -- . 2>/dev/null || true
+            git reset -q
+          fi
+
+      - name: Copiar scoreboards de ESPN
+        run: python3 tools/espejo_espn.py salida
+
+      - name: Publicar rama espejo (un solo commit, sin historial)
+        run: |
+          cd salida
+          rm -rf .git
+          git init -q -b espejo
+          git config user.name "TipsterAnalyze bot"
+          git config user.email "actions@github.com"
+          git add -A
+          git commit -qm "Espejo $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" espejo
