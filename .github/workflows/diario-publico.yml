@@ -1,0 +1,191 @@
+# Actualización diaria de la semilla de pronósticos (seed.json):
+# agrega los partidos de hoy a +10 días con datos y momios de ESPN,
+# sube la versión, corre la compilación con la batería completa y
+# publica para todos (aviso de actualización). Si algo falla, no se
+# publica nada y la versión vigente sigue igual.
+name: Diario desde repo público
+
+on:
+  schedule:
+    - cron: '41 11 * * *'   # 05:41 hora de CDMX
+  workflow_dispatch:
+    inputs:
+      escribir:
+        description: 'Escribir y publicar (sin marcar = solo prueba, no cambia nada)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh-seed
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: app-repo
+    env:
+      ESCRIBIR: ${{ github.event_name == 'schedule' || inputs.escribir }}
+    steps:
+      # Código privado de la app (token fino solo Contents, sin Workflows).
+      - uses: actions/checkout@v4
+        with:
+          repository: oscar254215-spec/TipsterAnalyze-app
+          ref: master
+          token: ${{ secrets.APP_REPO_TOKEN }}
+          fetch-depth: 0
+          path: app-repo
+      - uses: actions/checkout@v4
+        with:
+          path: releases-repo
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Fútbol (refresh_fb_seed.js)
+        run: |
+          if [ "$ESCRIBIR" = "true" ]; then node tools/refresh_fb_seed.js --write; else node tools/refresh_fb_seed.js; fi 2>&1 | tee fb.log | tail -40
+          # v1.9.96: en la prueba se muestran todas las ligas recalculadas.
+          if [ "$ESCRIBIR" != "true" ]; then grep -E "recalculados|ERROR|muestra de boxscore|Alineaciones:" fb.log | head -100; fi
+
+      - name: NBA / NFL (refresh_us_seed.py)
+        run: |
+          if [ "$ESCRIBIR" = "true" ]; then python3 tools/refresh_us_seed.py; else python3 tools/refresh_us_seed.py --dry-run; fi 2>&1 | tee us.log | tail -40
+      - name: Jugadores clave NBA / NFL (refresh_us_players.py)
+        run: |
+          if [ "$ESCRIBIR" = "true" ]; then python3 tools/refresh_us_players.py; else python3 tools/refresh_us_players.py --dry-run; fi 2>&1 | tee usp.log | tail -20
+
+      # v1.9.110: cansancio NBA/NFL. Se mide con la temporada real y solo
+      # ajusta los puntos esperados si el efecto es claro y mejora la prueba.
+      - name: Cansancio NBA / NFL (fatigue.py)
+        run: |
+          if [ "$ESCRIBIR" = "true" ]; then python3 tools/fatigue.py; else python3 tools/fatigue.py --dry-run; fi 2>&1 | tee fatigue.log | tail -8
+
+      - name: Limpieza (partidos de hace más de 7 días)
+        run: |
+          if [ "$ESCRIBIR" = "true" ]; then python3 tools/prune_seed.py; else python3 tools/prune_seed.py --dry-run; fi 2>&1 | tee prune.log | tail -5
+
+      - name: Ratings (Elo, Pi y posesión con los resultados nuevos)
+        run: |
+          if [ "$ESCRIBIR" = "true" ]; then python3 tools/update_ratings.py; else python3 tools/update_ratings.py --dry-run; fi 2>&1 | tee ratings.log | tail -5
+
+      # Modo sombra de la calibración NBA (T = 1.66 fijo, autorizado 21 dic
+      # 2026): guarda ANTES del inicio el % actual y el calibrado de cada
+      # partido NBA de hoy (tools/cache/shadow_nba.jsonl, solo agregar). En la
+      # prueba (sin escribir) corre igual pero no se guarda. Si falla, la
+      # semilla sigue igual; el fallo se marca al final (en rojo).
+      - name: Modo sombra NBA (dependencias)
+        id: sombra_deps
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          ref: build-deps
+          repository: oscar254215-spec/TipsterAnalyze-app
+          token: ${{ secrets.APP_REPO_TOKEN }}
+          path: app-repo/.deps
+      - name: Modo sombra NBA (Java 17)
+        continue-on-error: true
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Modo sombra NBA
+        id: sombra
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          KT=.deps/build-tools
+          STD="$KT/kotlin-stdlib-1.9.24.jar:$KT/kotlin-stdlib-jdk8-1.9.24.jar"
+          S=app/src/main/java/com/must/tipsteranalyze
+          FILES=""
+          for f in AlertLogic AltScores BankLogic CupData CupModel EspnApi FinishedDetail HistoryLogic LineupLogic Models MyTeamsSettings OddsLogic ParlayLogic PlayersLogic PreviaLogic RendimientoLogic ScoreboardCache SeedData ServerApi ShadowCompare UsModels ValueLogic ProjectionLogic ServerCalib MatchAlerts RemoteConfig ShadowNba; do FILES="$FILES $S/$f.kt"; done
+          mkdir -p build/sombra/stubs build/sombra/classes
+          javac -d build/sombra/stubs tests/stubs/Log.java
+          java -cp "$KT/kotlin-compiler-embeddable-1.9.24.jar:$KT/kotlin-stdlib-1.9.24.jar:$KT/trove4j-20160824.jar:$KT/kotlin-script-runtime-1.9.24.jar:$KT/kotlin-reflect-1.9.24.jar:.deps/libs/classes/annotations.jar" \
+            org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -jvm-target 1.8 -no-stdlib -no-reflect \
+            -cp "$STD:build/sombra/stubs:tests/json-20240303.jar" -d build/sombra/classes $FILES tools/shadow/ShadowNbaMain.kt
+          # Partidos NBA de hoy (fecha del Este de EE. UU.) que aún no empiezan, según ESPN.
+          python3 - <<'PY' || echo "::warning::No se pudo leer el calendario NBA de ESPN; se usa la semilla"
+          import json, urllib.request, datetime, zoneinfo
+          d = datetime.datetime.now(zoneinfo.ZoneInfo("America/New_York")).strftime("%Y%m%d")
+          j = json.load(urllib.request.urlopen(f"https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates={d}", timeout=20))
+          ids = [e["id"] for e in j.get("events", []) if e.get("status", {}).get("type", {}).get("state") == "pre"]
+          open("sombra_hoy.txt", "w").write("\n".join(ids))
+          print("NBA hoy pendientes:", len(ids))
+          PY
+          VER=$(grep -oE -- "--version-name [0-9.]+" build.sh | awk '{print $2}')
+          java -cp "build/sombra/stubs:build/sombra/classes:$STD:tests/json-20240303.jar" com.must.tipsteranalyze.ShadowNbaMain \
+            app/src/main/res/raw/seed.json tools/cache/shadow_nba.jsonl "$VER" sombra_hoy.txt 2>&1 | tee sombra.log
+
+      # Historial permanente de la revisión (autorizado 21 dic 2026): agrega a
+      # tools/cache/review_ledger.json cada partido ya jugado con el % que la
+      # app calculó con la semilla de antes de su inicio. Solo agregar, sin
+      # duplicados y sin borrar a los 365 días. Si falla, la semilla sigue;
+      # el fallo se marca al final (en rojo). Usa lo compilado por la sombra.
+      - name: Historial permanente
+        id: historial
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          KT=.deps/build-tools
+          STD="$KT/kotlin-stdlib-1.9.24.jar:$KT/kotlin-stdlib-jdk8-1.9.24.jar"
+          mkdir -p build/ledger/classes
+          python3 tools/model_review.py extract build/ledger
+          java -cp "$KT/kotlin-compiler-embeddable-1.9.24.jar:$KT/kotlin-stdlib-1.9.24.jar:$KT/trove4j-20160824.jar:$KT/kotlin-script-runtime-1.9.24.jar:$KT/kotlin-reflect-1.9.24.jar:.deps/libs/classes/annotations.jar" \
+            org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -jvm-target 1.8 -no-stdlib -no-reflect \
+            -cp "$STD:build/sombra/stubs:build/sombra/classes:tests/json-20240303.jar" -d build/ledger/classes tools/review/ModelReview.kt
+          java -cp "build/sombra/stubs:build/ledger/classes:build/sombra/classes:$STD:tests/json-20240303.jar" ModelReviewKt build/ledger
+          python3 tools/review_ledger.py build/ledger tools/cache/review_ledger.json 2>&1 | tee historial.log
+
+      - name: ¿Cambió la semilla?
+        id: diff
+        run: |
+          python3 -c "import json;json.load(open('app/src/main/res/raw/seed.json'))" || { echo "::error::seed.json quedó inválido"; exit 1; }
+          if git diff --quiet -- app/src/main/res/raw/seed.json; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"; echo "Sin partidos nuevos."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"; git diff --stat -- app/src/main/res/raw/seed.json
+          fi
+
+      # Guardar en master privado con [skip ci]: no dispara compilación
+      # privada (el crédito de diciembre se cuida). Los datos se publican
+      # aquí mismo, en el repo público, sin compilar APK.
+      - name: Guardar datos y publicar semilla
+        if: env.ESCRIBIR == 'true'
+        run: |
+          git config user.name "TipsterAnalyze bot"
+          git config user.email "actions@github.com"
+          for f in app/src/main/res/raw/seed.json tools/cache/boxscores.json tools/cache/lineup_test.json tools/cache/us_players.json tools/cache/lines_forward.json tools/cache/us_results.json tools/cache/fb_lines_forward.json tools/cache/fb_results.json tools/cache/shadow_nba.jsonl tools/cache/review_ledger.json; do
+            [ -f "$f" ] && git add "$f"
+          done
+          if git diff --cached --quiet; then
+            echo "Sin cambios que guardar."
+          else
+            git commit -m "Datos $(date -u +%Y-%m-%d): partidos nuevos [skip ci]"
+            git push origin HEAD:master
+          fi
+          if [ "${{ steps.diff.outputs.changed }}" = "true" ]; then
+            gzip -9 -n -c app/src/main/res/raw/seed.json > ../releases-repo/seed.json.gz
+            python3 tools/seed_meta.py app/src/main/res/raw/seed.json ../releases-repo/seed.json.gz > ../releases-repo/seed-meta.json
+            cd ../releases-repo
+            git config user.name "TipsterAnalyze bot"
+            git config user.email "actions@github.com"
+            git add seed.json.gz seed-meta.json
+            if git diff --cached --quiet; then echo "Semilla publicada ya estaba al día."; else
+              git commit -m "Datos $(date -u +%Y-%m-%d)"
+              git push origin HEAD:main
+            fi
+            echo "Datos del día publicados desde el repo público."
+          fi
+
+      - name: ¿Falló el modo sombra NBA?
+        if: steps.sombra.outcome == 'failure' || steps.sombra_deps.outcome == 'failure' || steps.historial.outcome == 'failure'
+        run: |
+          echo "::error::Modo sombra NBA o historial permanente falló hoy (la semilla sí se guardó)."
+          exit 1
