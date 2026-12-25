@@ -143,6 +143,24 @@ jobs:
           java -cp "build/sombra/stubs:build/ledger/classes:build/sombra/classes:$STD:tests/json-20240303.jar" ModelReviewKt build/ledger
           python3 tools/review_ledger.py build/ledger tools/cache/review_ledger.json 2>&1 | tee historial.log
 
+      # Sombra API Fase 1 (autorizada 25 dic 2026): picks del servidor sobre
+      # la semilla del día, solo-agregar con cadena hash en
+      # tools/cache/shadow_api.jsonl. La app no lo lee. Si falla, la semilla
+      # sigue; el fallo se marca al final (en rojo).
+      - name: Sombra API
+        id: sombra_api
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          KT=.deps/build-tools
+          STD="$KT/kotlin-stdlib-1.9.24.jar:$KT/kotlin-stdlib-jdk8-1.9.24.jar"
+          mkdir -p build/sombra-api/classes
+          java -cp "$KT/kotlin-compiler-embeddable-1.9.24.jar:$KT/kotlin-stdlib-1.9.24.jar:$KT/trove4j-20160824.jar:$KT/kotlin-script-runtime-1.9.24.jar:$KT/kotlin-reflect-1.9.24.jar:.deps/libs/classes/annotations.jar" \
+            org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -jvm-target 1.8 -no-stdlib -no-reflect \
+            -cp "$STD:build/sombra/stubs:build/sombra/classes:tests/json-20240303.jar" -d build/sombra-api/classes tools/shadow/ShadowApiMain.kt
+          java -cp "build/sombra/stubs:build/sombra-api/classes:build/sombra/classes:$STD:tests/json-20240303.jar" com.must.tipsteranalyze.ShadowApiMain \
+            app/src/main/res/raw/seed.json tools/cache/shadow_api.jsonl 2>&1 | tee sombra-api.log
+
       - name: ¿Cambió la semilla?
         id: diff
         run: |
@@ -161,7 +179,7 @@ jobs:
         run: |
           git config user.name "TipsterAnalyze bot"
           git config user.email "actions@github.com"
-          for f in app/src/main/res/raw/seed.json tools/cache/boxscores.json tools/cache/lineup_test.json tools/cache/us_players.json tools/cache/lines_forward.json tools/cache/us_results.json tools/cache/fb_lines_forward.json tools/cache/fb_results.json tools/cache/shadow_nba.jsonl tools/cache/review_ledger.json; do
+          for f in app/src/main/res/raw/seed.json tools/cache/boxscores.json tools/cache/lineup_test.json tools/cache/us_players.json tools/cache/lines_forward.json tools/cache/us_results.json tools/cache/fb_lines_forward.json tools/cache/fb_results.json tools/cache/shadow_nba.jsonl tools/cache/review_ledger.json tools/cache/shadow_api.jsonl; do
             [ -f "$f" ] && git add "$f"
           done
           if git diff --cached --quiet; then
@@ -185,7 +203,7 @@ jobs:
           fi
 
       - name: ¿Falló el modo sombra NBA?
-        if: steps.sombra.outcome == 'failure' || steps.sombra_deps.outcome == 'failure' || steps.historial.outcome == 'failure'
+        if: steps.sombra.outcome == 'failure' || steps.sombra_deps.outcome == 'failure' || steps.historial.outcome == 'failure' || steps.sombra_api.outcome == 'failure'
         run: |
           echo "::error::Modo sombra NBA o historial permanente falló hoy (la semilla sí se guardó)."
           exit 1
