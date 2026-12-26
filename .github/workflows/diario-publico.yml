@@ -166,6 +166,11 @@ jobs:
         continue-on-error: true
         run: python3 tools/shadow_suplentes.py 2>&1 | tee sombra-suplentes.log
 
+      - name: Sombra mercados fútbol
+        id: sombra_mercados
+        continue-on-error: true
+        run: python3 tools/shadow_mercados.py
+
       - name: ¿Cambió la semilla?
         id: diff
         run: |
@@ -184,7 +189,7 @@ jobs:
         run: |
           git config user.name "TipsterAnalyze bot"
           git config user.email "actions@github.com"
-          for f in app/src/main/res/raw/seed.json tools/cache/boxscores.json tools/cache/lineup_test.json tools/cache/us_players.json tools/cache/lines_forward.json tools/cache/us_results.json tools/cache/fb_lines_forward.json tools/cache/fb_results.json tools/cache/shadow_nba.jsonl tools/cache/review_ledger.json tools/cache/shadow_api.jsonl tools/cache/shadow_suplentes.jsonl; do
+          for f in app/src/main/res/raw/seed.json tools/cache/boxscores.json tools/cache/lineup_test.json tools/cache/us_players.json tools/cache/lines_forward.json tools/cache/us_results.json tools/cache/fb_lines_forward.json tools/cache/fb_results.json tools/cache/shadow_nba.jsonl tools/cache/review_ledger.json tools/cache/shadow_api.jsonl tools/cache/shadow_suplentes.jsonl tools/cache/shadow_mercados.jsonl; do
             [ -f "$f" ] && git add "$f"
           done
           if git diff --cached --quiet; then
@@ -208,7 +213,7 @@ jobs:
           fi
 
       - name: ¿Falló el modo sombra NBA?
-        if: steps.sombra.outcome == 'failure' || steps.sombra_deps.outcome == 'failure' || steps.historial.outcome == 'failure' || steps.sombra_api.outcome == 'failure' || steps.sombra_suplentes.outcome == 'failure'
+        if: steps.sombra.outcome == 'failure' || steps.sombra_deps.outcome == 'failure' || steps.historial.outcome == 'failure' || steps.sombra_api.outcome == 'failure' || steps.sombra_suplentes.outcome == 'failure' || steps.sombra_mercados.outcome == 'failure'
         run: |
           echo "::error::Modo sombra NBA o historial permanente falló hoy (la semilla sí se guardó)."
           exit 1
